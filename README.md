@@ -5,6 +5,19 @@ A C++11 rewrite of the Pi core:
 - **Phase A**: `packages/agent` (the agent loop, `Agent` state machine, hooks, queues, abort, proxy stream function) in full.
 - **Phase B**: a runnable subset of `packages/coding-agent`: session file format, built-in tools, OpenAI-compatible and Anthropic streaming providers, print/text mode, JSON event mode, and RPC mode.
 
+## Purpose and attribution
+
+This project is an independent C++11 rewrite of the core of Pi, provided as a
+learning resource. It gives C++ programmers a concrete way to study Pi's
+internal mechanisms (agent loop, agent state machine, event protocol, session
+file format, tool runtime, and streaming provider adapters) in a language they
+work with.
+
+It is derived from https://github.com/earendil-works/pi (MIT License,
+Copyright (c) 2026 Earendil Inc.; see `LICENSE` and `NOTICE`). It is not an
+official Pi release and is not affiliated with or endorsed by the Pi project
+or Earendil Inc.
+
 ## Build
 
 Requires a C++11 compiler and libcurl (`libcurl.so.4` at runtime; headers are vendored in `third_party/curl`).
