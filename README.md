@@ -84,17 +84,33 @@ Binaries:
   `oldText`/`newText` via `prepareArguments`), `bash` (process-group kill on
   abort/timeout, combined stdout/stderr), `grep`, `find`, `ls`.
 
-## CLI
+## Usage
+
+### CLI
+
+Build once, then run `build/coding-agent/pi_cpp`:
 
 ```bash
-# Text print mode
-pi_cpp --no-session --provider openai --model gpt-4o --base-url https://api.openai.com/v1 -p "Hello"
+# Text print mode: print the final assistant reply and exit
+./build/coding-agent/pi_cpp --no-session \
+  --provider openai --model gpt-4o --base-url https://api.openai.com/v1 \
+  -p "Hello"
 
-# JSON event stream (first line is the session header)
-pi_cpp --mode json "List files"
+# DeepSeek example (key from the environment)
+export DEEPSEEK_API_KEY=your-key
+./build/coding-agent/pi_cpp --no-session -p \
+  --provider deepseek --model deepseek-flash \
+  "Create a single self-contained HTML file named hello.html in this directory."
 
-# RPC mode (JSONL on stdin/stdout)
-pi_cpp --mode rpc --no-session --provider anthropic --model claude-sonnet-4-20250514
+# JSON event stream: first line is the session header, then session events
+./build/coding-agent/pi_cpp --mode json "List files"
+
+# Persist the session under the default sessions directory
+./build/coding-agent/pi_cpp --provider deepseek --model deepseek-flash \
+  "Read README.md and summarize it"
+
+# Resume a specific session file
+./build/coding-agent/pi_cpp --session ~/.pi/agent/sessions/--path--/<timestamp>_<id>.jsonl -p "Continue"
 ```
 
 Options: `--mode text|json|rpc`, `-p/--print`, `--provider`, `--model` (also
@@ -103,10 +119,155 @@ Options: `--mode text|json|rpc`, `-p/--print`, `--provider`, `--model` (also
 `--parent-session`, `-n/--name`, `--append-system-prompt`, `--help`,
 `--version`.
 
+Supported APIs: `openai-completions` (default for OpenAI-compatible endpoints,
+including DeepSeek/Groq/xAI/etc.) and `anthropic-messages`. Built-in provider
+defaults exist for `openai`, `anthropic`, `deepseek`, `openrouter`, `groq`,
+`xai`, `moonshotai`, `zai`, `mistral`; any other provider name works with
+`--base-url` and `--api`.
+
 API keys resolve from `--api-key`, else `<PROVIDER>_API_KEY` (with
-`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` fallbacks). Session files follow
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` fallbacks). Unlike the TypeScript
+version, the C++ port does not load `~/.pi/agent/auth.json` or `models.json`;
+pass keys via `--api-key` or the environment. Session files follow
 `~/.pi/agent/sessions/--<encoded cwd>--/<timestamp>_<session-id>.jsonl`
 (overridable with `PI_CODING_AGENT_DIR` or `--session-dir`).
+
+Thinking levels are `off|minimal|low|medium|high`; `off` is the default. For
+DeepSeek reasoning models the adapter sends `thinking: {type: "disabled"}` when
+thinking is off and `{type: "enabled"}` with `reasoning_effort` otherwise.
+
+### RPC mode
+
+`--mode rpc` is a long-lived JSONL process: write one JSON command per line on
+stdin and read one JSON record per line from stdout (responses and session
+events; diagnostics go to stderr).
+
+```bash
+./build/coding-agent/pi_cpp --mode rpc --no-session \
+  --provider deepseek --model deepseek-flash --api-key "$DEEPSEEK_API_KEY"
+```
+
+```json
+{"id":"r1","type":"prompt","message":"Hello"}
+{"id":"r2","type":"get_state"}
+{"id":"r3","type":"get_last_assistant_text"}
+{"id":"r4","type":"abort"}
+```
+
+Example response:
+
+```json
+{"id":"r1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+```
+
+Events stream after the `prompt` response until `{"type":"agent_settled","aborted":false}`.
+Supported commands are listed in the Compatibility section below; unsupported
+commands return a normal `success: false` response.
+
+### C++ library API
+
+The project builds three static libraries: `pi_ai`, `pi_agent`, and `pi_coding`.
+From another CMake project:
+
+```cmake
+add_subdirectory(piCoreCpp)
+target_link_libraries(my_app PRIVATE pi_coding)
+```
+
+High-level session API (`AgentSession` wires the agent, built-in tools,
+providers, session persistence, system prompt, and JSON events):
+
+```cpp
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include <pi/ai/types.hpp>
+#include <pi/coding/agent_session.hpp>
+#include <pi/coding/models.hpp>
+#include <pi/coding/util.hpp>
+
+using namespace pi::coding;
+
+int main() {
+    AgentSessionOptions options;
+    options.cwd = currentDir();
+    options.persist = false;
+    options.hasModelOverride = true;
+    options.model = makeModel("deepseek", "deepseek-flash");
+    options.thinkingLevel = "off";
+    // Key may also be passed as options.apiKey; otherwise DEEPSEEK_API_KEY is used.
+
+    std::unique_ptr<AgentSession> session = AgentSession::create(options);
+    session->setEventSink([](const ai::Json& event) {
+        if (event.value("type", std::string()) == "message_update") {
+            const ai::Json& delta = event.at("assistantMessageEvent");
+            if (delta.value("type", std::string()) == "text_delta") {
+                std::cout << delta.value("delta", std::string()) << std::flush;
+            }
+        }
+    });
+
+    PromptOutcome outcome = session->prompt("Write hello.txt containing hello", ai::Json::array(), "");
+    outcome.future.get();
+    session->waitForSettle();
+    std::cout << "\n" << session->lastAssistantText() << "\n";
+    return 0;
+}
+```
+
+Lower-level entry points:
+
+- `pi/agent/agent.hpp` — stateful `Agent` with queues, hooks, abort, and
+  `prompt()` / `continueRun()` returning `std::shared_future<void>`.
+- `pi/agent/agent_loop.hpp` — synchronous `runAgentLoop`,
+  `runAgentLoopContinue`, and `runToolCall`.
+- `pi/agent/types.hpp` — `AgentTool`, `AgentLoopConfig`, events, and hooks.
+- `pi/agent/proxy.hpp` — `streamProxy` for a server-side proxy endpoint.
+- `pi/coding/providers.hpp` — `makeProviderStreamFn()` and the OpenAI/Anthropic
+  streaming adapters.
+- `pi/coding/session.hpp` — `SessionManager` (v3 JSONL load/append/context
+  building).
+- `pi/coding/tools.hpp` — `createBuiltinTools(cwd)` and the individual tool
+  factories.
+
+A minimal custom `StreamFn` for tests or embedding looks like:
+
+```cpp
+#include <pi/agent/agent.hpp>
+#include <pi/agent/stream_fn.hpp>
+
+using namespace pi::agent;
+
+// StreamFn: return an AssistantMessageEventStream; push events from a worker
+// thread or synchronously before returning.
+StreamFn fake = [](const ai::Model& model, const ai::TranscriptContext&,
+                   const ai::StreamOptions&) {
+    ai::AssistantMessageEventStream stream;
+    auto message = std::make_shared<ai::AssistantMessage>();
+    message->api = model.api;
+    message->provider = model.provider;
+    message->model = model.id;
+    message->stopReason = "stop";
+    message->timestamp = ai::nowMillis();
+    message->content.push_back(ai::ContentBlock::makeText("ok"));
+    stream.push(ai::AssistantMessageEvent::makeDone("stop", message));
+    return stream;
+};
+
+AgentOptions options;
+options.hasStreamFn = true;
+options.streamFn = fake;
+Agent agent(options);
+agent.subscribe([](const AgentEvent& event, ai::AbortSignalPtr) {
+    // handle lifecycle events
+});
+agent.prompt("hi").get();
+```
+
+See `agent/test/` and `coding-agent/test/` for worked examples of hook order,
+parallel tool execution, abort, session compaction, RPC client interaction and
+mock HTTP provider tests.
 
 ## Compatibility
 
