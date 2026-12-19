@@ -187,6 +187,7 @@ Json buildOpenAIMessages(const TranscriptContext& context) {
             Json m = Json::object();
             m["role"] = "assistant";
             std::string text;
+            std::string reasoning;
             Json toolCalls = Json::array();
             if (j.find("content") != j.end() && j.at("content").is_array()) {
                 for (size_t b = 0; b < j.at("content").size(); ++b) {
@@ -196,6 +197,8 @@ Json buildOpenAIMessages(const TranscriptContext& context) {
                     if (type == "text") {
                         if (!text.empty()) text += "\n";
                         text += block.value("text", std::string());
+                    } else if (type == "thinking") {
+                        reasoning += block.value("thinking", std::string());
                     } else if (type == "toolCall") {
                         Json tc = Json::object();
                         tc["id"] = block.value("id", std::string());
@@ -211,6 +214,7 @@ Json buildOpenAIMessages(const TranscriptContext& context) {
             }
             if (!text.empty()) m["content"] = text;
             else if (toolCalls.empty()) m["content"] = "";
+            if (!reasoning.empty()) m["reasoning_content"] = reasoning;
             if (!toolCalls.empty()) m["tool_calls"] = toolCalls;
             messages.push_back(m);
         } else if (role == "toolResult") {
@@ -353,9 +357,17 @@ AssistantMessageEventStream streamOpenAI(const Model& model, const TranscriptCon
                 body["tools"] = toolDefs;
             }
             if (options.hasTemperature) body["temperature"] = options.temperature;
-            if (options.hasMaxTokens) body["max_tokens"] = options.maxTokens;
-            if (options.hasReasoning && model.reasoning && !options.reasoning.empty() &&
-                options.reasoning != "off") {
+            const bool reasoningEnabled = options.hasReasoning && model.reasoning &&
+                                         !options.reasoning.empty() && options.reasoning != "off";
+            const int maxTokens = options.hasMaxTokens ? options.maxTokens : model.maxTokens;
+            if (maxTokens > 0) body["max_tokens"] = maxTokens;
+            if (model.reasoning && (model.provider == "deepseek" ||
+                                    model.baseUrl.find("deepseek.com") != std::string::npos)) {
+                Json thinking = Json::object();
+                thinking["type"] = reasoningEnabled ? "enabled" : "disabled";
+                body["thinking"] = thinking;
+                if (reasoningEnabled) body["reasoning_effort"] = options.reasoning;
+            } else if (reasoningEnabled) {
                 body["reasoning_effort"] = options.reasoning;
             }
             if (options.hasMetadata) body["metadata"] = options.metadata;

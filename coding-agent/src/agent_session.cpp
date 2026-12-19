@@ -206,20 +206,56 @@ ai::Json AgentSession::agentEventToJson(const agent::AgentEvent& event) const {
                 event.message ? std::dynamic_pointer_cast<AssistantMessage>(event.message)
                               : std::shared_ptr<AssistantMessage>();
             j["usage"] = assistant ? assistant->usage.toJson() : Usage::empty().toJson();
-            Json delta = event.assistantMessageEvent.toJson();
-            delta.erase("partial");
-            if (event.assistantMessageEvent.type == AssistantMessageEvent::Type::ToolCallStart) {
-                const int index = event.assistantMessageEvent.contentIndex;
-                if (event.assistantMessageEvent.partial &&
-                    index >= 0 &&
-                    static_cast<size_t>(index) < event.assistantMessageEvent.partial->content.size()) {
-                    const ContentBlock& block =
-                        event.assistantMessageEvent.partial->content[static_cast<size_t>(index)];
-                    if (block.kind == ContentBlock::Kind::ToolCall) {
-                        delta["id"] = block.toolCall.id;
-                        delta["toolName"] = block.toolCall.name;
+            // Build the wire delta directly: never serialize the cumulative partial
+            // message here (it grows with every delta and would make this quadratic).
+            const AssistantMessageEvent& assistantEvent = event.assistantMessageEvent;
+            Json delta = Json::object();
+            delta["type"] = assistantEvent.typeName();
+            switch (assistantEvent.type) {
+                case AssistantMessageEvent::Type::TextStart:
+                case AssistantMessageEvent::Type::ThinkingStart:
+                case AssistantMessageEvent::Type::ToolCallStart:
+                    delta["contentIndex"] = assistantEvent.contentIndex;
+                    if (assistantEvent.type == AssistantMessageEvent::Type::ToolCallStart) {
+                        const int index = assistantEvent.contentIndex;
+                        if (assistantEvent.partial && index >= 0 &&
+                            static_cast<size_t>(index) < assistantEvent.partial->content.size()) {
+                            const ContentBlock& block =
+                                assistantEvent.partial->content[static_cast<size_t>(index)];
+                            if (block.kind == ContentBlock::Kind::ToolCall) {
+                                delta["id"] = block.toolCall.id;
+                                delta["toolName"] = block.toolCall.name;
+                            }
+                        }
                     }
-                }
+                    break;
+                case AssistantMessageEvent::Type::TextDelta:
+                case AssistantMessageEvent::Type::ThinkingDelta:
+                case AssistantMessageEvent::Type::ToolCallDelta:
+                    delta["contentIndex"] = assistantEvent.contentIndex;
+                    delta["delta"] = assistantEvent.delta;
+                    break;
+                case AssistantMessageEvent::Type::TextEnd:
+                case AssistantMessageEvent::Type::ThinkingEnd:
+                    delta["contentIndex"] = assistantEvent.contentIndex;
+                    delta["content"] = assistantEvent.content;
+                    break;
+                case AssistantMessageEvent::Type::ToolCallEnd:
+                    delta["contentIndex"] = assistantEvent.contentIndex;
+                    delta["toolCall"] = assistantEvent.toolCall.toJson();
+                    break;
+                case AssistantMessageEvent::Type::Done:
+                    delta["reason"] = assistantEvent.reason;
+                    delta["message"] =
+                        assistantEvent.message ? assistantEvent.message->toJson() : Json();
+                    break;
+                case AssistantMessageEvent::Type::Error:
+                    delta["reason"] = assistantEvent.reason;
+                    delta["error"] = assistantEvent.error ? assistantEvent.error->toJson() : Json();
+                    break;
+            }
+            if (assistantEvent.type == AssistantMessageEvent::Type::Start) {
+                // `start` carries no fields on the wire.
             }
             j["assistantMessageEvent"] = delta;
             return j;

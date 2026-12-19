@@ -69,10 +69,17 @@ ai::Model makeModel(const std::string& providerIn, const std::string& modelIdIn,
         model.maxTokens = 16384;
     } else if (provider == "deepseek") {
         if (model.api.empty()) model.api = "openai-completions";
-        if (model.baseUrl.empty()) model.baseUrl = "https://api.deepseek.com/v1";
-        model.reasoning = startsWith(modelId, "deepseek-reasoner");
-        model.contextWindow = 64000;
-        model.maxTokens = 8192;
+        if (model.baseUrl.empty()) model.baseUrl = "https://api.deepseek.com";
+        const bool isOldChat = modelId == "deepseek-chat";
+        model.reasoning = !isOldChat;
+        if (modelId == "deepseek-flash" || modelId == "deepseek-v4-pro") {
+            model.contextWindow = 1000000;
+            model.maxTokens = 32768;
+            model.input.push_back("image");
+        } else {
+            model.contextWindow = 64000;
+            model.maxTokens = 8192;
+        }
     } else if (provider == "openrouter") {
         if (model.api.empty()) model.api = "openai-completions";
         if (model.baseUrl.empty()) model.baseUrl = "https://openrouter.ai/api/v1";
