@@ -428,14 +428,16 @@ TEST(agent_loop_prepares_tool_arguments_before_validation) {
 }
 
 TEST(agent_loop_parallel_end_completion_order_and_source_order_results) {
-    Latch secondDone(1);
+    // The slow tool returns only after the fast tool's execution-end event was
+    // dispatched, so the completion order is deterministic.
+    Latch fastEnded(1);
     AgentTool slow;
     slow.name = "slow";
     slow.label = "Slow";
     slow.description = "Slow";
     slow.parameters = stringPropertySchema("value");
-    slow.execute = [&secondDone](const std::string&, const Json& params, AbortSignalPtr, ToolUpdateFn) {
-        secondDone.wait();
+    slow.execute = [&fastEnded](const std::string&, const Json& params, AbortSignalPtr, ToolUpdateFn) {
+        fastEnded.waitFor(5000);
         AgentToolResult result;
         result.content.push_back(ContentBlock::makeText("slow:" + params.value("value", std::string())));
         result.hasDetails = true;
@@ -444,8 +446,7 @@ TEST(agent_loop_parallel_end_completion_order_and_source_order_results) {
     };
     AgentTool fast = makeEchoTool("fast", std::function<void(const Json&)>());
     fast.parameters = stringPropertySchema("value");
-    fast.execute = [&secondDone](const std::string&, const Json& params, AbortSignalPtr, ToolUpdateFn) {
-        secondDone.countDown();
+    fast.execute = [](const std::string&, const Json& params, AbortSignalPtr, ToolUpdateFn) {
         AgentToolResult result;
         result.content.push_back(ContentBlock::makeText("fast:" + params.value("value", std::string())));
         result.hasDetails = true;
@@ -491,8 +492,11 @@ TEST(agent_loop_parallel_end_completion_order_and_source_order_results) {
 
     std::vector<std::string> endOrder;
     std::vector<std::string> resultOrder;
-    AgentEventSink sink = [&endOrder, &resultOrder](const AgentEvent& event) {
-        if (event.type == AgentEvent::Type::ToolExecutionEnd) endOrder.push_back(event.toolCallId);
+    AgentEventSink sink = [&endOrder, &resultOrder, &fastEnded](const AgentEvent& event) {
+        if (event.type == AgentEvent::Type::ToolExecutionEnd) {
+            endOrder.push_back(event.toolCallId);
+            if (event.toolCallId == "tool-2") fastEnded.countDown();
+        }
         if (event.type == AgentEvent::Type::MessageEnd && event.message &&
             event.message->role() == "toolResult") {
             resultOrder.push_back(event.message->toJson().value("toolCallId", std::string()));
